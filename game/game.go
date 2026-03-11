@@ -1,10 +1,13 @@
 package game
 
 import (
+	"math"
 	"sync"
 	"time"
 
 	"github.com/gogpu/gogpu"
+	"github.com/gogpu/gogpu/gmath"
+	"github.com/jdbann/park/component"
 	"github.com/jdbann/park/resource"
 	"github.com/jdbann/park/system"
 	"github.com/mlange-42/ark-tools/app"
@@ -78,8 +81,15 @@ func (g *Game) setupWorld() {
 	g.timerRes = ecs.NewResource[resource.Timer](g.World)
 	g.timerRes.Add(&resource.Timer{})
 
+	cameraMapper := ecs.NewMap2[component.CameraProjection, component.Transform](g.World)
+	cameraMapper.NewEntity(
+		component.NewCameraProjection(math.Pi/2, 1, 1000),
+		component.TransformLookingAt(gmath.NewVec3(0.0, 10.0, -10.0), gmath.Zero3(), gmath.UnitY()),
+	)
+
 	// Add systems
 	g.AddSystem(&system.FixedTermination{TerminateAfter: 5 * time.Second})
+	g.AddSystem(&system.CameraSystem{})
 
 	// Add UI systems
 	g.AddUISystem(system.NewRenderSystem(g.gpuapp.DeviceProvider()))

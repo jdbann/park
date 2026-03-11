@@ -6,12 +6,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
-	"math"
 
 	"github.com/gogpu/gogpu"
-	"github.com/gogpu/gogpu/gmath"
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/hal"
+	"github.com/jdbann/park/component"
 	"github.com/jdbann/park/resource"
 	"github.com/mlange-42/ark/ecs"
 )
@@ -19,6 +18,8 @@ import (
 type RenderSystem struct {
 	drawContextRes ecs.Resource[resource.DrawContext]
 	clearColorRes  ecs.Resource[resource.ClearColor]
+
+	cameraFilter *ecs.Filter2[component.CameraProjection, component.Transform]
 
 	device        hal.Device
 	queue         hal.Queue
@@ -53,6 +54,8 @@ func (s *RenderSystem) InitializeUI(w *ecs.World) {
 	if !s.clearColorRes.Has() {
 		s.clearColorRes.Add(&resource.ClearColor{Color: gputypes.NewColorRGB(0.1, 0.1, 0.1)})
 	}
+
+	s.cameraFilter = s.cameraFilter.New(w)
 
 	// Initialize render pipeline
 	var err error
@@ -89,29 +92,12 @@ func (s *RenderSystem) InitializeUI(w *ecs.World) {
 		log.Fatal(fmt.Errorf("writing to vertex buffer: %w", err))
 	}
 
-	eye := gmath.NewVec3(0.0, 10.0, -10.0)
-	target := gmath.Zero3()
-	viewMatrix := gmath.LookAt(eye, target, gmath.UnitY())
-
-	fovy := float32(math.Pi * 0.5)
-	aspect := float32(800 / 600)
-	projectionMatrix := gmath.Perspective(fovy, aspect, 1, 2000)
-
-	uniforms := projectionMatrix.Mul(viewMatrix)
-
-	var uniformsBytes bytes.Buffer
-	binary.Write(&uniformsBytes, binary.LittleEndian, uniforms)
-
 	s.uniformBuffer, err = s.device.CreateBuffer(&hal.BufferDescriptor{
 		Label: "uniforms",
 		Size:  64,
 		Usage: gputypes.BufferUsageUniform | gputypes.BufferUsageCopyDst,
 	})
 	if err != nil {
-		log.Fatal(fmt.Errorf("writing to uniform buffer: %w", err))
-	}
-
-	if err := s.queue.WriteBuffer(s.uniformBuffer, 0, uniformsBytes.Bytes()); err != nil {
 		log.Fatal(fmt.Errorf("writing to uniform buffer: %w", err))
 	}
 
@@ -216,6 +202,22 @@ func (s *RenderSystem) PostUpdateUI(w *ecs.World) {
 	commandEncoder, err := s.device.CreateCommandEncoder(nil)
 	if err != nil {
 		log.Fatal(err)
+	}
+	cameraQuery := s.cameraFilter.Query()
+
+	if !cameraQuery.Next() {
+		log.Fatal("no camera entity")
+	}
+	projection, transform := cameraQuery.Get()
+	cameraQuery.Close()
+
+	uniforms := projection.ToMat4().Mul(transform.ToMat4())
+
+	var uniformsBytes bytes.Buffer
+	binary.Write(&uniformsBytes, binary.LittleEndian, uniforms)
+
+	if err := s.queue.WriteBuffer(s.uniformBuffer, 0, uniformsBytes.Bytes()); err != nil {
+		log.Fatal(fmt.Errorf("writing to uniform buffer: %w", err))
 	}
 
 	if err := commandEncoder.BeginEncoding("render scene"); err != nil {
