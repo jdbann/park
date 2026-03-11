@@ -10,6 +10,7 @@ import (
 	"github.com/jdbann/park/component"
 	"github.com/jdbann/park/resource"
 	"github.com/jdbann/park/system"
+	"github.com/jdbann/park/system/render"
 	"github.com/mlange-42/ark-tools/app"
 	"github.com/mlange-42/ark/ecs"
 )
@@ -92,5 +93,5 @@ func (g *Game) setupWorld() {
 	g.AddSystem(&system.CameraSystem{})
 
 	// Add UI systems
-	g.AddUISystem(system.NewRenderSystem(g.gpuapp.DeviceProvider()))
+	g.AddUISystem(render.NewRenderSystem(g.gpuapp.DeviceProvider()))
 }

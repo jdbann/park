@@ -1,4 +1,4 @@
-package system
+package render
 
 import (
 	"bytes"
@@ -10,28 +10,35 @@ import (
 	"github.com/gogpu/gogpu"
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/hal"
-	"github.com/jdbann/park/component"
 	"github.com/jdbann/park/resource"
+	"github.com/mlange-42/ark-tools/app"
 	"github.com/mlange-42/ark/ecs"
 )
 
+type GPUHandles struct {
+	Device        hal.Device
+	Queue         hal.Queue
+	SurfaceFormat gputypes.TextureFormat
+}
+
 type RenderSystem struct {
+	// External resources
 	drawContextRes ecs.Resource[resource.DrawContext]
 	clearColorRes  ecs.Resource[resource.ClearColor]
 
-	cameraFilter *ecs.Filter2[component.CameraProjection, component.Transform]
+	// Internal render system resources
+	cameraHandlesRes ecs.Resource[CameraHandles]
 
 	device        hal.Device
 	queue         hal.Queue
 	surfaceFormat gputypes.TextureFormat
 
-	shaderModule    hal.ShaderModule
-	vertexBuffer    hal.Buffer
-	uniformBuffer   hal.Buffer
-	bindGroup       hal.BindGroup
-	bindGroupLayout hal.BindGroupLayout
-	pipelineLayout  hal.PipelineLayout
-	renderPipeline  hal.RenderPipeline
+	subsystems []app.UISystem
+
+	shaderModule   hal.ShaderModule
+	vertexBuffer   hal.Buffer
+	pipelineLayout hal.PipelineLayout
+	renderPipeline hal.RenderPipeline
 }
 
 func NewRenderSystem(dp gogpu.DeviceProvider) *RenderSystem {
@@ -39,23 +46,39 @@ func NewRenderSystem(dp gogpu.DeviceProvider) *RenderSystem {
 		device:        dp.Device(),
 		queue:         dp.Queue(),
 		surfaceFormat: dp.SurfaceFormat(),
+
+		subsystems: []app.UISystem{
+			&CameraSystem{},
+		},
 	}
 }
 
 func (s *RenderSystem) InitializeUI(w *ecs.World) {
+	gpuHandlesRes := ecs.NewResource[GPUHandles](w)
+	gpuHandlesRes.Add(&GPUHandles{
+		Device:        s.device,
+		Queue:         s.queue,
+		SurfaceFormat: s.surfaceFormat,
+	})
+
+	for _, s := range s.subsystems {
+		s.InitializeUI(w)
+	}
+
 	// Setup draw context resource
-	s.drawContextRes = ecs.NewResource[resource.DrawContext](w)
+	s.drawContextRes = s.drawContextRes.New(w)
 	if !s.drawContextRes.Has() {
 		s.drawContextRes.Add(&resource.DrawContext{})
 	}
 
 	// Setup clear color resource
-	s.clearColorRes = ecs.NewResource[resource.ClearColor](w)
+	s.clearColorRes = s.clearColorRes.New(w)
 	if !s.clearColorRes.Has() {
 		s.clearColorRes.Add(&resource.ClearColor{Color: gputypes.NewColorRGB(0.1, 0.1, 0.1)})
 	}
 
-	s.cameraFilter = s.cameraFilter.New(w)
+	// Setup internal render system resources
+	s.cameraHandlesRes = s.cameraHandlesRes.New(w)
 
 	// Initialize render pipeline
 	var err error
@@ -92,55 +115,10 @@ func (s *RenderSystem) InitializeUI(w *ecs.World) {
 		log.Fatal(fmt.Errorf("writing to vertex buffer: %w", err))
 	}
 
-	s.uniformBuffer, err = s.device.CreateBuffer(&hal.BufferDescriptor{
-		Label: "uniforms",
-		Size:  64,
-		Usage: gputypes.BufferUsageUniform | gputypes.BufferUsageCopyDst,
-	})
-	if err != nil {
-		log.Fatal(fmt.Errorf("writing to uniform buffer: %w", err))
-	}
-
-	s.bindGroupLayout, err = s.device.CreateBindGroupLayout(&hal.BindGroupLayoutDescriptor{
-		Label: "default bind group layout",
-		Entries: []gputypes.BindGroupLayoutEntry{
-			{
-				Binding:    1,
-				Visibility: gputypes.ShaderStageVertex,
-				Buffer: &gputypes.BufferBindingLayout{
-					Type:             gputypes.BufferBindingTypeUniform,
-					HasDynamicOffset: false,
-					MinBindingSize:   64,
-				},
-			},
-		},
-	})
-	if err != nil {
-		log.Fatal(fmt.Errorf("creating bind group layout: %w", err))
-	}
-
-	s.bindGroup, err = s.device.CreateBindGroup(&hal.BindGroupDescriptor{
-		Label:  "default bind group",
-		Layout: s.bindGroupLayout,
-		Entries: []gputypes.BindGroupEntry{
-			{
-				Binding: 1,
-				Resource: gputypes.BufferBinding{
-					Buffer: s.uniformBuffer.NativeHandle(),
-					Offset: 0,
-					Size:   64,
-				},
-			},
-		},
-	})
-	if err != nil {
-		log.Fatal(fmt.Errorf("creating bind group: %w", err))
-	}
-
 	s.pipelineLayout, err = s.device.CreatePipelineLayout(&hal.PipelineLayoutDescriptor{
 		Label: "default pipeline layout",
 		BindGroupLayouts: []hal.BindGroupLayout{
-			s.bindGroupLayout,
+			s.cameraHandlesRes.Get().BindGroupLayout,
 		},
 	})
 	if err != nil {
@@ -193,31 +171,22 @@ func (s *RenderSystem) InitializeUI(w *ecs.World) {
 }
 
 func (s *RenderSystem) UpdateUI(w *ecs.World) {
+	for _, s := range s.subsystems {
+		s.UpdateUI(w)
+	}
 }
 
 func (s *RenderSystem) PostUpdateUI(w *ecs.World) {
+	for _, s := range s.subsystems {
+		s.PostUpdateUI(w)
+	}
+
 	dc := s.drawContextRes.Get()
 	clearColor := s.clearColorRes.Get()
 
 	commandEncoder, err := s.device.CreateCommandEncoder(nil)
 	if err != nil {
 		log.Fatal(err)
-	}
-	cameraQuery := s.cameraFilter.Query()
-
-	if !cameraQuery.Next() {
-		log.Fatal("no camera entity")
-	}
-	projection, transform := cameraQuery.Get()
-	cameraQuery.Close()
-
-	uniforms := projection.ToMat4().Mul(transform.ToMat4())
-
-	var uniformsBytes bytes.Buffer
-	binary.Write(&uniformsBytes, binary.LittleEndian, uniforms)
-
-	if err := s.queue.WriteBuffer(s.uniformBuffer, 0, uniformsBytes.Bytes()); err != nil {
-		log.Fatal(fmt.Errorf("writing to uniform buffer: %w", err))
 	}
 
 	if err := commandEncoder.BeginEncoding("render scene"); err != nil {
@@ -236,7 +205,10 @@ func (s *RenderSystem) PostUpdateUI(w *ecs.World) {
 	})
 
 	passEncoder.SetPipeline(s.renderPipeline)
-	passEncoder.SetBindGroup(0, s.bindGroup, nil)
+
+	cameraBindGroup := s.cameraHandlesRes.Get().BindGroup
+	passEncoder.SetBindGroup(0, cameraBindGroup, nil)
+
 	passEncoder.SetVertexBuffer(0, s.vertexBuffer, 0)
 	passEncoder.Draw(3, 1, 0, 0)
 
@@ -253,11 +225,12 @@ func (s *RenderSystem) PostUpdateUI(w *ecs.World) {
 }
 
 func (s *RenderSystem) FinalizeUI(w *ecs.World) {
+	for _, s := range s.subsystems {
+		s.FinalizeUI(w)
+	}
+
 	s.renderPipeline.Destroy()
 	s.pipelineLayout.Destroy()
-	s.bindGroupLayout.Destroy()
-	s.bindGroup.Destroy()
-	s.uniformBuffer.Destroy()
 	s.vertexBuffer.Destroy()
 	s.renderPipeline.Destroy()
 }
