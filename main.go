@@ -17,7 +17,13 @@ func main() {
 	var once sync.Once
 
 	app.OnUpdate(func(f float64) {
-		once.Do(game.Initialize)
+		if app.DeviceProvider() == nil || app.DeviceProvider().Device() == nil {
+			return
+		}
+
+		once.Do(func() {
+			game.Initialize(app.DeviceProvider())
+		})
 
 		game.Tick(f)
 
@@ -27,7 +33,7 @@ func main() {
 	})
 
 	app.OnDraw(func(dc *gogpu.Context) {
-		game.UpdateUI()
+		game.Draw(dc)
 	})
 
 	app.OnClose(func() {
