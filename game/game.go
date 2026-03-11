@@ -1,6 +1,7 @@
 package game
 
 import (
+	"sync"
 	"time"
 
 	"github.com/gogpu/gogpu"
@@ -13,36 +14,73 @@ import (
 type Game struct {
 	*app.App
 
+	gpuapp *gogpu.App
+
+	once        sync.Once
+	initialized bool
+
 	// Resources
 	drawContextRes ecs.Resource[resource.DrawContext]
 	timerRes       ecs.Resource[resource.Timer]
 }
 
-func New() *Game {
+func New(gpuapp *gogpu.App) *Game {
 	return &Game{
 		App: app.New(),
+
+		gpuapp: gpuapp,
 	}
 }
 
-func (g *Game) Initialize(deviceProvider gogpu.DeviceProvider) {
+func (g *Game) Tick(f float64) {
+	if !g.initialize() {
+		return
+	}
+
+	g.timerRes.Get().Tick(time.Duration(f * float64(time.Second)))
+
+	if stillRunning := g.Update(); !stillRunning {
+		g.gpuapp.Quit()
+	}
+}
+
+func (g *Game) Draw(dc *gogpu.Context) {
+	if !g.initialize() {
+		return
+	}
+
+	g.drawContextRes.Get().DrawContext = dc
+
+	g.UpdateUI()
+}
+
+func (g *Game) initialize() bool {
+	if g.initialized {
+		return true
+	}
+
+	if g.gpuapp.DeviceProvider() == nil || g.gpuapp.DeviceProvider().Device() == nil {
+		return false
+	}
+
+	g.once.Do(func() {
+		g.setupWorld()
+		g.App.Initialize()
+		g.initialized = true
+	})
+
+	return g.initialized
+}
+
+func (g *Game) setupWorld() {
 	// Setup resources that are populated via calls to *Game
 	g.drawContextRes = ecs.NewResource[resource.DrawContext](g.World)
 	g.timerRes = ecs.NewResource[resource.Timer](g.World)
 	g.timerRes.Add(&resource.Timer{})
 
+	// Add systems
 	g.AddSystem(&system.FixedTermination{TerminateAfter: 5 * time.Second})
 
-	g.AddUISystem(system.NewRenderSystem(deviceProvider))
-
-	g.App.Initialize()
-}
-
-func (g *Game) Tick(f float64) {
-	g.timerRes.Get().Tick(time.Duration(f * float64(time.Second)))
-}
-
-func (g *Game) Draw(dc *gogpu.Context) {
-	g.drawContextRes.Get().DrawContext = dc
-
-	g.UpdateUI()
+	// Add UI systems
+	g.AddUISystem(system.NewRenderSystem(g.gpuapp.DeviceProvider()))
 }
